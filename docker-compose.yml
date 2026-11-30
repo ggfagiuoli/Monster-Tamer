@@ -174,14 +174,29 @@ services:
     restart: unless-stopped
 
   historian:
-    build: ./services/historian
+    build: 
+      context: ./services/historian
+      additional_context:
+        seed: ./seed
     expose:
       - "5004"
+    environment:
+      DB_HOST: history-db
+      DB_NAME: history
+      DB_USER: history
+      DB_PASSWORD_FILE: /run/secrets/db_password
+      CA_FILE: /certs/ca.crt
+    secrets:
+      - source: history_db_password
+        target: db_password
     volumes:
       # Each service only gets ITS OWN key, plus the CA to check the others.
       - ./certs/out/ca.crt:/certs/ca.crt:ro
       - ./certs/out/historian.crt:/certs/service.crt:ro
       - ./certs/out/historian.key:/certs/service.key:ro
+    depends_on:
+      history-db:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import ssl,urllib.request; urllib.request.urlopen('https://localhost:5004/health', context=ssl.create_default_context(cafile='/certs/ca.crt'), timeout=3)"]
       interval: 10s
@@ -190,6 +205,7 @@ services:
       start_period: 5s
     networks:
       - backend
+      - history-data
     restart: unless-stopped
 
   history-db:
