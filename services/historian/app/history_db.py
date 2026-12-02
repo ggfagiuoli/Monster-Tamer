@@ -61,7 +61,7 @@ class HistoryDB:
                     ssl_context = ssl.create_default_context(cafile=self._ca_file_pth),
                     timeout     = 5
                 )
-            except:
+            except (OSError, db.InterfaceError, db.DatabaseError):
                 if attempt == attempts - 1:
                     break
                 time.sleep(delay)
