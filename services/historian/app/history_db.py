@@ -48,8 +48,6 @@ class HistoryDB:
             with auto_cursor(connection) as cursor:
                 cursor.execute(SCHEMA)
 
-
-
     def connect(self, attempts: int = 1, delay: float = 2.0) -> db.Connection:
         pwd = Path(self._pwd_file_pth).read_text(encoding = "utf-8").strip()
         for attempt in range(attempts):
