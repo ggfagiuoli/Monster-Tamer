@@ -2,11 +2,13 @@ from pathlib import Path
 import os
 import ssl
 import time
-
 from contextlib import contextmanager
-import pg8000.dbapi as db
 
-def _env_or_raise(var: str) -> str:
+import pg8000.dbapi as dbapi
+
+from helpers import env_or_raise, read_secret
+
+def env_or_raise(var: str) -> str:
     v = os.environ.get(var)
     if v is None:
         raise RuntimeError(f"The environment variable {var} was not set")
@@ -18,7 +20,7 @@ CREATE TABLE IF NOT EXISTS history (
     player_id         TEXT                     NOT NULL,
     encounter_id      TEXT                     NOT NULL,
     encounter_name    TEXT                     NOT NULL,
-    status            TEXT                     CHECK (status IN ('success', 'failure', 'expired', 'abandoned')),
+    status            TEXT                     NOT NULL CHECK (status IN ('success', 'failure', 'expired', 'abandoned')),
     team              JSON                     NOT NULL,
     team_score        INT,
     encounter_score   INT,
@@ -27,32 +29,39 @@ CREATE TABLE IF NOT EXISTS history (
     started_at        TIMESTAMP WITH TIME ZONE NOT NULL,
     ended_at          TIMESTAMP WITH TIME ZONE NOT NULL,
     CHECK(
-        (team_score IS NOT NULL AND encounter_score IS NOT NULL AND seed IS NOT NULL)
-        OR
-        (team_score IS NULL AND encounter_score IS NULL AND seed IS NULL) 
+        (team_score IS NOT NULL) = (encounter_score IS NOT NULL)
+        AND
+        (encounter_score IS NOT NULL) = (seed IS NOT NULL) 
     )
 )
 """
 
-class HistoryDB:
+DEFAULT_ATTEMPTS: int = 1
+DEFAULT_DELAY:  float = 2.0
+
+class DB:
 
     def __init__(self):
-        self._host         = _env_or_raise("DB_HOST")
-        self._port         = _env_or_raise("DB_PORT")
-        self._db_name      = _env_or_raise("DB_NAME")
-        self._user         = _env_or_raise("DB_USER")
-        self._pwd_file_pth = _env_or_raise("DB_PASSWORD_FILE")
-        self._ca_file_pth  = _env_or_raise("CA_FILE")
+        self._host         = env_or_raise("DB_HOST")
+        self._port         = env_or_raise("DB_PORT")
+        self._db_name      = env_or_raise("DB_NAME")
+        self._user         = env_or_raise("DB_USER")
+        self._pwd_file_pth = env_or_raise("DB_PASSWORD_FILE")
+        self._ca_file_pth  = env_or_raise("CA_FILE")
 
-        with BasicProvider(self).get_connection() as connection:
+        with BasicConnectionProvider(self, 10).get_connection() as connection:
             with auto_cursor(connection) as cursor:
                 cursor.execute(SCHEMA)
 
-    def connect(self, attempts: int = 1, delay: float = 2.0) -> db.Connection:
-        pwd = Path(self._pwd_file_pth).read_text(encoding = "utf-8").strip()
+    def connect(self, attempts: int = DEFAULT_ATTEMPTS, delay: float = DEFAULT_DELAY) -> dbapi.Connection:
+        if attempts < 1:
+            raise ValueError("Invalid number of attempts")
+        if delay <= 0:
+            raise ValueError("Invalid delay")
+        pwd = read_secret(self._pwd_file_pth)
         for attempt in range(attempts):
             try:
-                return db.connect(
+                return dbapi.connect(
                     user        = self._user,
                     host        = self._host,
                     port        = self._port,
@@ -61,14 +70,14 @@ class HistoryDB:
                     ssl_context = ssl.create_default_context(cafile=self._ca_file_pth),
                     timeout     = 5
                 )
-            except (OSError, db.InterfaceError, db.DatabaseError):
+            except (OSError, dbapi.InterfaceError, dbapi.DatabaseError) as exc:
                 if attempt == attempts - 1:
                     break
                 time.sleep(delay)
         raise RuntimeError("Connection to DB failed")
 
 @contextmanager
-def auto_cursor(connection: db.Connection):
+def auto_cursor(connection: dbapi.Connection):
     cursor = connection.cursor()
     try:
         yield cursor
@@ -83,10 +92,10 @@ class ConnectionProvider:
     def __init__(self):
         pass
 
-    def open(self) -> db.Connection:
+    def open(self) -> dbapi.Connection:
         pass
 
-    def close(self, connection: db.Connection):
+    def close(self, connection: dbapi.Connection):
         pass
 
     @contextmanager
@@ -97,12 +106,14 @@ class ConnectionProvider:
         finally:
             self.close(connection)
 
-class BasicProvider(ConnectionProvider):
-    def __init__(self, db: HistoryDB):
-        self._db = db
+class BasicConnectionProvider(ConnectionProvider):
+    def __init__(self, db: DB, attempts: int = DEFAULT_ATTEMPTS, delay: float = DEFAULT_DELAY):
+        self._attempts = attempts
+        self._db       = db
+        self._delay    = delay
 
-    def open(self) -> db.Connection:
-        return self._db.connect()
+    def open(self) -> dbapi.Connection:
+        return self._db.connect(self._attempts, self._delay)
 
-    def close(self, connection: db.Connection):
+    def close(self, connection: dbapi.Connection):
         connection.close()
