@@ -16,16 +16,16 @@ def env_or_raise(var: str) -> str:
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS history (
-    run_id            TEXT                     PRIMARY KEY,
-    player_id         TEXT                     NOT NULL,
-    encounter_id      TEXT                     NOT NULL,
+    run_id            UUID                     PRIMARY KEY,
+    player_id         UUID                     NOT NULL,
+    encounter_id      UUID                     NOT NULL,
     encounter_name    TEXT                     NOT NULL,
     status            TEXT                     NOT NULL CHECK (status IN ('success', 'failure', 'expired', 'abandoned')),
     team              JSON                     NOT NULL,
     team_score        INT,
     encounter_score   INT,
     seed              INT,
-    reward_monster_id TEXT,
+    reward_monster_id UUID,
     started_at        TIMESTAMP WITH TIME ZONE NOT NULL,
     ended_at          TIMESTAMP WITH TIME ZONE NOT NULL,
     CHECK(
@@ -49,7 +49,7 @@ class DB:
         self._pwd_file_pth = env_or_raise("DB_PASSWORD_FILE")
         self._ca_file_pth  = env_or_raise("CA_FILE")
 
-        with BasicConnectionProvider(self, 10).get_connection() as connection:
+        with BasicConnectionProvider(self, 10).committing_connection() as connection:
             with auto_cursor(connection) as cursor:
                 cursor.execute(SCHEMA)
 
@@ -81,10 +81,6 @@ def auto_cursor(connection: dbapi.Connection):
     cursor = connection.cursor()
     try:
         yield cursor
-        connection.commit()
-    except Exception:
-        connection.rollback()
-        raise
     finally:
         cursor.close()
 
@@ -98,11 +94,29 @@ class ConnectionProvider:
     def close(self, connection: dbapi.Connection):
         pass
 
+    # Meant for read only queries
     @contextmanager
-    def get_connection(self):
+    def connection(self):
         connection = self.open()
         try:
             yield connection
+        finally:
+            self.close(connection)
+
+    # Meant for write queries
+    @contextmanager
+    def committing_connection(self):
+        connection = self.open()
+        try:
+            yield connection
+        except Exception:
+            try:
+                connection.rollback()
+            except Exception:
+                pass
+            raise
+        else:
+            connection.commit()
         finally:
             self.close(connection)
 
