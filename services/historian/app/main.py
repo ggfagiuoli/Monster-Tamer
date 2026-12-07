@@ -23,7 +23,7 @@ async def lifespan(app: FastAPI):
     app.state.pub_jwt_key  = read_secret(env_or_raise("JWT_PUBLIC_KEY_FILE"))
     app.state.jwt_issuer   = env_or_raise("JWT_ISSUER")
     app.state.jwt_audience = env_or_raise("JWT_AUDIENCE")
-    app.state.history_db   = DB()
+    app.state.db           = DB()
     app.state.querier      = HistoryQuerier(BasicConnectionProvider(app.state.db))
     yield
     pass
@@ -86,7 +86,7 @@ def history_item(token: Token, run_id: UUID) -> dict:
 async def insert_history_item(request: Request):
     try:
         inserted, entry = app.state.querier.insert_history_item((await request.body()).decode("utf-8"))
-    except ValidationError:
+    except (ValidationError, UnicodeDecodeError):
         raise HTTPException(
             status_code = 400,
             detail = {"error": "invalid_request", "message": "Missing or invalid fields"}
