@@ -3,38 +3,13 @@ import os
 import ssl
 import time
 from contextlib import contextmanager
+from typing import Annotated
 
+from pydantic import Field, validate_call
 import pg8000.dbapi as dbapi
 
 from helpers import env_or_raise, read_secret
-
-def env_or_raise(var: str) -> str:
-    v = os.environ.get(var)
-    if v is None:
-        raise RuntimeError(f"The environment variable {var} was not set")
-    return v
-
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS history (
-    run_id            UUID                     PRIMARY KEY,
-    player_id         UUID                     NOT NULL,
-    encounter_id      UUID                     NOT NULL,
-    encounter_name    TEXT                     NOT NULL,
-    status            TEXT                     NOT NULL CHECK (status IN ('success', 'failure', 'expired', 'abandoned')),
-    team              JSON                     NOT NULL,
-    team_score        INT,
-    encounter_score   INT,
-    seed              INT,
-    reward_monster_id UUID,
-    started_at        TIMESTAMP WITH TIME ZONE NOT NULL,
-    ended_at          TIMESTAMP WITH TIME ZONE NOT NULL,
-    CHECK(
-        (team_score IS NOT NULL) = (encounter_score IS NOT NULL)
-        AND
-        (encounter_score IS NOT NULL) = (seed IS NOT NULL) 
-    )
-)
-"""
+from queries import SCHEMA
 
 DEFAULT_ATTEMPTS: int = 1
 DEFAULT_DELAY:  float = 2.0
@@ -53,11 +28,11 @@ class DB:
             with auto_cursor(connection) as cursor:
                 cursor.execute(SCHEMA)
 
-    def connect(self, attempts: int = DEFAULT_ATTEMPTS, delay: float = DEFAULT_DELAY) -> dbapi.Connection:
-        if attempts < 1:
-            raise ValueError("Invalid number of attempts")
-        if delay <= 0:
-            raise ValueError("Invalid delay")
+    @validate_call
+    def connect(self, 
+                attempts: Annotated[int, Field(ge=1)] = DEFAULT_ATTEMPTS, 
+                delay: Annotated[float, Field(ge=0)] = DEFAULT_DELAY 
+                ) -> dbapi.Connection:
         pwd = read_secret(self._pwd_file_pth)
         for attempt in range(attempts):
             try:

@@ -2,15 +2,21 @@
 
 The API it should end up with is docs/historian.yaml.
 """
+from typing import Annotated
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Depends, Header, Query, HTTPException
+from fastapi.security import OAuth2PasswordBearer
+
+from pydantic import ValidationError
 
 from helpers import env_or_raise, read_secret
 from history_db import DB, BasicConnectionProvider
 from querier import HistoryQuerier
-from tokens import verify_token
+from tokens import verify_token, InvalidToken
+
+Token = Annotated[str, Depends(OAuth2PasswordBearer())]
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -30,7 +36,20 @@ def health() -> dict:
     return {"status": "ok"}
 
 
-@app.get("/history", status_code=501)
-def placeholder() -> dict:
-    # TODO: implement from docs/historian.yaml
-    return {"error": "not_implemented", "message": "Coming soon."}
+@app.get("/history")
+def history(token: Token, limit: int | None = None, offset: int = 0) -> dict:
+    try:
+        player_id = verify_token(token)
+    except InvalidToken:
+        raise HTTPException(
+            status_code = 401,
+            detail = {"error": "unauthorized", "message": "Please log in again."}
+        )
+    try:
+        res = app.state.querier.get_history(player_id, limit, offset)
+    except ValidationError:
+        raise HTTPException(
+                status_code = 400,
+                detail = {"error": "Invalid request", "message": "Query parameters are invalid"}
+            )
+    return res.model_dump()

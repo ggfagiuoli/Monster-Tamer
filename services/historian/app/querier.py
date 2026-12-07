@@ -1,14 +1,89 @@
 import pg8000.dbapi as db
 import history_db
-from typing import Annotated, Optional
+from typing import Annotated, Optional, Literal
+from datetime import datetime
+import json
 
-from pydantic import validate_call, Field
+from pydantic import validate_call, Field, BaseModel, TypeAdapter
+from pydantic_core import from_json
 import uuid
+
+from queries import COL_IDX, GET_HISTORY, GET_HISTORY_ITEM
 
 Natural = Annotated[int, Field(ge=0)]
 
+Status = Literal["success", "failure", "expired", "abandoned"]
+
 class PlayerIdMismatchException(Exception):
     pass
+
+class HistorySummary(BaseModel):
+    run_id            : uuid.UUID
+    encounter_id      : uuid.UUID
+    encounter_name    : str
+    status            : Status
+    reward_monster_id : Optional[str]
+    ended_at          : datetime
+
+    @staticmethod
+    def from_db_tuple(tup: tuple):
+        return HistorySummary(
+            run_id            = tup[COL_IDX.run_id.value],
+            encounter_id      = tup[COL_IDX.encounter_id.value],
+            encounter_name    = tup[COL_IDX.encounter_name.value],
+            status            = tup[COL_IDX.status.value],
+            reward_monster_id = tup[COL_IDX.reward_monster_id.value],
+            ended_at          = tup[COL_IDX.ended_at.value]
+        )
+
+class Stats(BaseModel):
+    hp      : int
+    attack  : int
+    defense : int
+    speed   : int
+
+class SnapshotMember(BaseModel):
+    owned_id   : str
+    monster_id : str
+    stats      : Stats
+
+    @staticmethod
+    def lst_from_json(obj_str):
+        return TypeAdapter(SnapshotMemberList).validate_json(obj_str)
+
+SnapshotMemberList = Annotated[list[SnapshotMember], Field(min_length = 1, max_length = 4)]
+
+class Outcome(BaseModel):
+    team_score      : int
+    encounter_score : int
+    seed            : int
+
+class HistoryEntry(BaseModel):
+    run_id            : uuid.UUID
+    player_id         : uuid.UUID
+    encounter_name    : str
+    status            : Status
+    team              : SnapshotMemberList
+    outcome           : Optional[Outcome]
+    reward_monster_id : str
+    started_at        : datetime
+    ended_at          : datetime
+
+    @staticmethod
+    def from_db_tuple(tup: tuple):
+        return HistorySummary(
+            run_id            = tup[COL_IDX.run_id.value],
+            player_id         = tup[COL_IDX.player_id.value],
+            encounter_id      = tup[COL_IDX.encounter_id.value],
+            encounter_name    = tup[COL_IDX.encounter_name.value],
+            status            = tup[COL_IDX.status.value],
+            team              = SnapshotMember.lst_from_json(tup[COL_IDX.team.value]),
+            outcome           = None if tup[COL_IDX.team_score.value] is None else Outcome(tup[COL_IDX.team_score.value], tup[COL_IDX.encounter_score.value], tup[COL_IDX.seed.value]),
+            reward_monster_id = tup[COL_IDX.reward_monster_id.value],
+            started_ad        = tup[COL_IDX.started_at.value],
+            ended_at          = tup[COL_IDX.ended_at.value]
+        )
+
 
 class HistoryQuerier:
 
@@ -20,24 +95,24 @@ class HistoryQuerier:
         with self._provider.connection() as connection:
             with history_db.auto_cursor(connection) as cursor:
                 cursor.execute(
-                    "SELECT * FROM history WHERE player_id = %s LIMIT %s OFFSET %s",
+                    GET_HISTORY,
                     (
                         player_id,
                         "ALL" if limit is None else limit,
                         offset
                     )
                 )
-                return cursor.fetchall()
+                return [HistorySummary.from_db_tuple(x) for x in cursor.fetchall()]
 
     @validate_call
     def get_history_item(self, player_id: uuid.UUID, run_id: uuid.UUID) -> Optional[tuple]:
         with self._provider.connection() as connection:
             with history_db.auto_cursor(connection) as cursor:
                 cursor.execute(
-                    "SELECT * FROM history WHERE run_id = %s",
+                    GET_HISTORY_ITEM,
                     (run_id,)
                 )
                 res = cursor.fetchone()
-        if res is not None and res[1] != str(player_id):
+        if res is not None and res[1] != player_id:
             raise PlayerIdMismatchException("Mismatching player ids, user unauthorized.")
-        return res
+        return HistoryEntry.from_db_tuple(res)
