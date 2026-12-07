@@ -91,7 +91,7 @@ class HistoryQuerier:
         self._provider = provider
 
     @validate_call
-    def get_history(self, player_id: uuid.UUID, limit: Optional[Natural] = None, offset: Natural = 0) -> list[tuple]:
+    def get_history(self, player_id: uuid.UUID, limit: Optional[Natural] = None, offset: Natural = 0) -> list[HistorySummary]:
         with self._provider.connection() as connection:
             with history_db.auto_cursor(connection) as cursor:
                 cursor.execute(
@@ -105,7 +105,7 @@ class HistoryQuerier:
                 return [HistorySummary.from_db_tuple(x) for x in cursor.fetchall()]
 
     @validate_call
-    def get_history_item(self, player_id: uuid.UUID, run_id: uuid.UUID) -> Optional[tuple]:
+    def get_history_item(self, player_id: uuid.UUID, run_id: uuid.UUID) -> Optional[HistoryEntry]:
         with self._provider.connection() as connection:
             with history_db.auto_cursor(connection) as cursor:
                 cursor.execute(
@@ -115,4 +115,4 @@ class HistoryQuerier:
                 res = cursor.fetchone()
         if res is not None and res[1] != player_id:
             raise PlayerIdMismatchException("Mismatching player ids, user unauthorized.")
-        return HistoryEntry.from_db_tuple(res)
+        return None if res is None else HistoryEntry.from_db_tuple(res)

@@ -4,16 +4,15 @@ The API it should end up with is docs/historian.yaml.
 """
 from typing import Annotated
 from contextlib import asynccontextmanager
-from pathlib import Path
+from uuid import UUID
 
-from fastapi import FastAPI, Depends, Header, Query, HTTPException
+from fastapi import FastAPI, Depends, HTTPException
 from fastapi.security import OAuth2PasswordBearer
-
 from pydantic import ValidationError
 
 from helpers import env_or_raise, read_secret
 from history_db import DB, BasicConnectionProvider
-from querier import HistoryQuerier
+from querier import HistoryQuerier, PlayerIdMismatchException
 from tokens import verify_token, InvalidToken
 
 Token = Annotated[str, Depends(OAuth2PasswordBearer())]
@@ -50,6 +49,35 @@ def history(token: Token, limit: int | None = None, offset: int = 0) -> dict:
     except ValidationError:
         raise HTTPException(
                 status_code = 400,
-                detail = {"error": "Invalid request", "message": "Query parameters are invalid"}
+                detail = {"error": "invalid_request", "message": "Query parameters are invalid"}
             )
     return res.model_dump()
+
+@app.get("/history/{run_id}")
+def history_item(token: Token, run_id: UUID) -> dict:
+    try:
+        player_id = verify_token(token)
+    except InvalidToken:
+        raise HTTPException(
+            status_code = 401,
+            detail = {"error": "unauthorized", "message": "Please log in again."}
+        )
+    try:
+        res = app.state.querier.get_history_item(player_id, run_id)
+    except ValidationError:
+        raise HTTPException(
+                status_code = 400,
+                detail      = {"error": "invalid_request", "message": "Query parameters are invalid"}
+            )
+    except PlayerIdMismatchException:
+        raise HTTPException(
+            status_code = 403,
+            detail      = {"error": "forbidden", "message": "This encounter is not yours."}
+        )
+    if res is None:
+        raise HTTPException(
+            status_code = 404,
+            detail      = {"error": "not_found", "message": "This encounter does not exist."}
+        )
+    return res.model_dump()
+    
