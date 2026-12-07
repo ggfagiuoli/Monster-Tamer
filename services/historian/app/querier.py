@@ -8,13 +8,18 @@ from pydantic import validate_call, Field, BaseModel, TypeAdapter
 from pydantic_core import from_json
 import uuid
 
-from queries import COL_IDX, GET_HISTORY, GET_HISTORY_ITEM
+from queries import COL_IDX, GET_HISTORY, GET_HISTORY_ITEM, INSERT_ITEM
+
+POSTGRESQL_DUPLICATE_KEY_PGCODE = "23505"
 
 Natural = Annotated[int, Field(ge=0)]
 
 Status = Literal["success", "failure", "expired", "abandoned"]
 
 class PlayerIdMismatchException(Exception):
+    pass
+
+class ExistingEntryException(Exception):
     pass
 
 class HistorySummary(BaseModel):
@@ -61,6 +66,7 @@ class Outcome(BaseModel):
 class HistoryEntry(BaseModel):
     run_id            : uuid.UUID
     player_id         : uuid.UUID
+    encounter_id      : uuid.UUID
     encounter_name    : str
     status            : Status
     team              : SnapshotMemberList
@@ -80,8 +86,24 @@ class HistoryEntry(BaseModel):
             team              = SnapshotMember.lst_from_json(tup[COL_IDX.team.value]),
             outcome           = None if tup[COL_IDX.team_score.value] is None else Outcome(tup[COL_IDX.team_score.value], tup[COL_IDX.encounter_score.value], tup[COL_IDX.seed.value]),
             reward_monster_id = tup[COL_IDX.reward_monster_id.value],
-            started_ad        = tup[COL_IDX.started_at.value],
+            started_at        = tup[COL_IDX.started_at.value],
             ended_at          = tup[COL_IDX.ended_at.value]
+        )
+
+    def as_db_tuple(self):
+        return (
+            self.run_id,
+            self.player_id,
+            self.encounter_id,
+            self.encounter_name,
+            self.status,
+            json.dumps([x.model_dump() for x in self.team]),
+            None if self.outcome is None else self.outcome.team_score,
+            None if self.outcome is None else self.outcome.encounter_score,
+            None if self.outcome is None else self.outcome.seed,
+            self.reward_monster_id,
+            self.started_at,
+            self.ended_at
         )
 
 
@@ -105,7 +127,7 @@ class HistoryQuerier:
                 return [HistorySummary.from_db_tuple(x) for x in cursor.fetchall()]
 
     @validate_call
-    def get_history_item(self, player_id: uuid.UUID, run_id: uuid.UUID) -> Optional[HistoryEntry]:
+    def get_history_item(self, player_id: uuid.UUID | None, run_id: uuid.UUID) -> Optional[HistoryEntry]:
         with self._provider.connection() as connection:
             with history_db.auto_cursor(connection) as cursor:
                 cursor.execute(
@@ -113,6 +135,27 @@ class HistoryQuerier:
                     (run_id,)
                 )
                 res = cursor.fetchone()
-        if res is not None and res[1] != player_id:
+        if res is not None and player_id is not None and res[1] != player_id:
             raise PlayerIdMismatchException("Mismatching player ids, user unauthorized.")
         return None if res is None else HistoryEntry.from_db_tuple(res)
+
+    @validate_call
+    def insert_history_item(self, obj_str: str) -> tuple[bool, HistoryEntry]:
+        entry = HistoryEntry.model_validate_json(obj_str)
+        duplicate = False
+        with self._provider.committing_connection() as connection:
+            with history_db.auto_cursor(connection) as cursor:
+                try:
+                    cursor.execute(
+                        INSERT_ITEM,
+                        entry.as_db_tuple()
+                    )
+                except db.IntegrityError as e:
+                    if e.pgcode == POSTGRESQL_DUPLICATE_KEY_PGCODE:
+                        duplicate = True
+        if duplicate:
+            res = self.get_history_item(None, entry.run_id)
+            if res != None and res == entry:
+                return (False, entry)
+            raise ExistingEntryException("Entry with run id {entry.run_id} already exists.")
+        return (True, entry)

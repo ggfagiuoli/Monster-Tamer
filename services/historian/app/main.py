@@ -6,13 +6,14 @@ from typing import Annotated
 from contextlib import asynccontextmanager
 from uuid import UUID
 
-from fastapi import FastAPI, Depends, HTTPException
+from fastapi import FastAPI, Depends, HTTPException, Request
+from fastapi.responses import JSONResponse
 from fastapi.security import OAuth2PasswordBearer
 from pydantic import ValidationError
 
 from helpers import env_or_raise, read_secret
 from history_db import DB, BasicConnectionProvider
-from querier import HistoryQuerier, PlayerIdMismatchException
+from querier import HistoryQuerier, PlayerIdMismatchException, ExistingEntryException
 from tokens import verify_token, InvalidToken
 
 Token = Annotated[str, Depends(OAuth2PasswordBearer())]
@@ -51,7 +52,7 @@ def history(token: Token, limit: int | None = None, offset: int = 0) -> dict:
                 status_code = 400,
                 detail = {"error": "invalid_request", "message": "Query parameters are invalid"}
             )
-    return res.model_dump()
+    return res.model_dump(mode="json")
 
 @app.get("/history/{run_id}")
 def history_item(token: Token, run_id: UUID) -> dict:
@@ -79,5 +80,25 @@ def history_item(token: Token, run_id: UUID) -> dict:
             status_code = 404,
             detail      = {"error": "not_found", "message": "This encounter does not exist."}
         )
-    return res.model_dump()
-    
+    return res.model_dump(mode="json")
+
+@app.post("/internal/history")
+async def insert_history_item(request: Request):
+    try:
+        inserted, entry = app.state.querier.insert_history_item((await request.body()).decode("utf-8"))
+    except ValidationError:
+        raise HTTPException(
+            status_code = 400,
+            detail = {"error": "invalid_request", "message": "Missing or invalid fields"}
+        )
+    except ExistingEntryException:
+        raise HTTPException(
+            status_code = 409,
+            detail = {"error": "conflict", "message": "A different result is already recorded for this run"}
+        )
+    if inserted:
+        return JSONResponse(
+            status_code = 201,
+            content = entry.model_dump(mode="json")
+        )
+    return entry.model_dump(mode="json")

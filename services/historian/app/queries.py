@@ -44,7 +44,28 @@ LIMIT %s
 OFFSET %s\
 """
 
-GET_HISTORY_ITEM ="""\
+GET_HISTORY_ITEM = """\
 SELECT * FROM history
 WHERE run_id = %s\
+"""
+
+INSERT_ITEM = """\
+INSERT INTO history (
+    run_id           ,
+    player_id        ,
+    encounter_id     ,
+    encounter_name   ,
+    status           ,
+    team             ,
+    team_score       ,
+    encounter_score  ,
+    seed             ,
+    reward_monster_id,
+    started_at       ,
+    ended_at
+)
+VALUES(
+    %s, %s, %s, %s, %s, %s,
+    %s, %s, %s, %s, %s, %s
+)\
 """
