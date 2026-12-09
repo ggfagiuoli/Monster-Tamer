@@ -30,9 +30,9 @@ CREATE TABLE IF NOT EXISTS history (
     started_at        TIMESTAMP WITH TIME ZONE NOT NULL,
     ended_at          TIMESTAMP WITH TIME ZONE NOT NULL,
     CHECK(
-        (team_score IS NOT NULL) = (encounter_score IS NOT NULL)
-        AND
-        (encounter_score IS NOT NULL) = (seed IS NOT NULL) 
+        (team_score IS NOT NULL AND encounter_score IS NOT NULL AND seed IS NOT NULL AND (status IN ('success', 'failure')))
+        OR
+        (team_score IS NULL AND encounter_score IS NULL AND seed IS NULL AND (status IN ('expired', 'abandoned'))) 
     )
 )\
 """

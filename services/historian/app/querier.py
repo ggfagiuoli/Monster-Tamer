@@ -1,16 +1,16 @@
 import pg8000.dbapi as db
-import history_db
 from typing import Annotated, Optional, Literal
-from datetime import datetime
 import json
 
-from pydantic import validate_call, Field, BaseModel, TypeAdapter
-from pydantic_core import from_json
+from pydantic import validate_call, Field, BaseModel, TypeAdapter, field_validator, ValidationInfo
 import uuid
 
 from queries import COL_IDX, GET_HISTORY, GET_HISTORY_ITEM, INSERT_ITEM
+import history_db
+from rfc3339 import RFC3339DateTime
 
-POSTGRESQL_DUPLICATE_KEY_PGCODE = "23505"
+POSTGRESQL_DUPLICATE_KEY_PGCODE   = "23505"
+POSTGRESQL_CHECK_VIOLATION_PGCODE = "23514"
 
 Natural = Annotated[int, Field(ge=0)]
 
@@ -22,13 +22,16 @@ class PlayerIdMismatchException(Exception):
 class ExistingEntryException(Exception):
     pass
 
+class BadEntryException(Exception):
+    pass
+
 class HistorySummary(BaseModel):
     run_id            : uuid.UUID
     encounter_id      : uuid.UUID
     encounter_name    : str
     status            : Status
     reward_monster_id : Optional[str]
-    ended_at          : datetime
+    ended_at          : RFC3339DateTime
 
     @staticmethod
     def from_db_tuple(tup: tuple):
@@ -72,8 +75,15 @@ class HistoryEntry(BaseModel):
     team              : SnapshotMemberList
     outcome           : Optional[Outcome]
     reward_monster_id : str
-    started_at        : datetime
-    ended_at          : datetime
+    started_at        : RFC3339DateTime
+    ended_at          : RFC3339DateTime
+
+    @classmethod
+    @field_validator("ended_at")
+    def ended_after_began(cls, v: RFC3339DateTime, info: ValidationInfo):
+        if v < info.data.get("started_at"):
+            raise ValueError("Encounter ended before it began!")
+        return v
 
     @staticmethod
     def from_db_tuple(tup: tuple):
@@ -113,7 +123,7 @@ class HistoryQuerier:
         self._provider = provider
 
     @validate_call
-    def get_history(self, player_id: uuid.UUID, limit: Optional[Natural] = None, offset: Natural = 0) -> list[HistorySummary]:
+    def get_history(self, player_id: uuid.UUID, limit: Optional[Natural] = 20, offset: Natural = 0) -> list[HistorySummary]:
         with self._provider.connection() as connection:
             with history_db.auto_cursor(connection) as cursor:
                 cursor.execute(
@@ -153,6 +163,8 @@ class HistoryQuerier:
                 except db.IntegrityError as e:
                     if e.pgcode == POSTGRESQL_DUPLICATE_KEY_PGCODE:
                         duplicate = True
+                    if e.pgcode == POSTGRESQL_CHECK_VIOLATION_PGCODE:
+                        raise BadEntryException("Bad entry data")
         if duplicate:
             res = self.get_history_item(None, entry.run_id)
             if res != None and res == entry:

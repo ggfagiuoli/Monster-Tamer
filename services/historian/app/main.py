@@ -13,7 +13,7 @@ from pydantic import ValidationError
 
 from helpers import env_or_raise, read_secret
 from history_db import DB, BasicConnectionProvider
-from querier import HistoryQuerier, PlayerIdMismatchException, ExistingEntryException
+from querier import HistoryQuerier, PlayerIdMismatchException, ExistingEntryException, BadEntryException
 from tokens import verify_token, InvalidToken
 
 Token = Annotated[str, Depends(OAuth2PasswordBearer())]
@@ -30,14 +30,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Monster Tamers - Historian", version="0.1.0", lifespan=lifespan)
 
-@app.get("/health")
-def health() -> dict:
-    """Used by docker compose to know the service is up."""
-    return {"status": "ok"}
-
-
-@app.get("/history")
-def history(token: Token, limit: int | None = None, offset: int = 0) -> dict:
+def get_player_id(token: Token) -> UUID:
     try:
         player_id = verify_token(token)
     except InvalidToken:
@@ -45,6 +38,15 @@ def history(token: Token, limit: int | None = None, offset: int = 0) -> dict:
             status_code = 401,
             detail = {"error": "unauthorized", "message": "Please log in again."}
         )
+    return player_id
+
+@app.get("/health")
+def health() -> dict:
+    """Used by docker compose to know the service is up."""
+    return {"status": "ok"}
+
+@app.get("/history")
+def history(player_id: Annotated[UUID, Depends(get_player_id)], limit: int | None = None, offset: int = 0) -> dict:
     try:
         res = app.state.querier.get_history(player_id, limit, offset)
     except ValidationError:
@@ -55,14 +57,7 @@ def history(token: Token, limit: int | None = None, offset: int = 0) -> dict:
     return res.model_dump(mode="json")
 
 @app.get("/history/{run_id}")
-def history_item(token: Token, run_id: UUID) -> dict:
-    try:
-        player_id = verify_token(token)
-    except InvalidToken:
-        raise HTTPException(
-            status_code = 401,
-            detail = {"error": "unauthorized", "message": "Please log in again."}
-        )
+def history_item(player_id: Annotated[UUID, Depends(get_player_id)], run_id: UUID) -> dict:
     try:
         res = app.state.querier.get_history_item(player_id, run_id)
     except ValidationError:
@@ -86,7 +81,7 @@ def history_item(token: Token, run_id: UUID) -> dict:
 async def insert_history_item(request: Request):
     try:
         inserted, entry = app.state.querier.insert_history_item((await request.body()).decode("utf-8"))
-    except (ValidationError, UnicodeDecodeError):
+    except (ValidationError, UnicodeDecodeError, BadEntryException):
         raise HTTPException(
             status_code = 400,
             detail = {"error": "invalid_request", "message": "Missing or invalid fields"}
